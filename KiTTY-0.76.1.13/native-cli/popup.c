@@ -67,7 +67,8 @@ struct TerminalView {
     VTerm *term;
     VTermScreen *screen;
     int (*clickable_ip)(const char *);
-    int fd, history_start, history_count, scroll;
+    KtySession *session;
+    int history_start, history_count, scroll;
     int selection_start, selection_end, selecting;
     wchar_t search[128];
     int search_length, match_row, match_col;
@@ -225,23 +226,17 @@ static int terminal_colour(VTermColor colour) {
 }
 static void terminal_reply(const char *data,size_t length,void *context) {
     TerminalView *view=context;
-    if(view->fd<0) return;
-    while(length) {
-        ssize_t written=write(view->fd,data,length);
-        if(written<0 && errno==EINTR) continue;
-        if(written<=0) return;
-        data+=written;
-        length-=written;
-    }
+    if(!view->session) return;
+    plat_session_write(view->session,data,length);
 }
-TerminalView *view_new(int fd,int rows,int cols,int (*clickable_ip)(const char *)) {
+TerminalView *view_new(KtySession *session,int rows,int cols,int (*clickable_ip)(const char *)) {
     TerminalView *v=calloc(1,sizeof *v);
     if(!v) return NULL;
     v->term=vterm_new(rows>0?rows:24,cols>0?cols:80);
     if(!v->term) { free(v); return NULL; }
     v->clickable_ip=clickable_ip;
     v->match_row=-1;
-    v->fd=fd; vterm_output_set_callback(v->term,terminal_reply,v);
+    v->session=session; vterm_output_set_callback(v->term,terminal_reply,v);
     vterm_set_utf8(v->term,1);
     v->screen=vterm_obtain_screen(v->term);
     vterm_screen_enable_altscreen(v->screen,1);
@@ -352,7 +347,7 @@ WINDOW *popup_footer(void) { return popup_place(1,getmaxx(stdscr)-2,1); }
 
 static int (*pump_sessions)(void);
 void popup_set_pump(int (*pump)(void)) { pump_sessions=pump; }
-void view_set_fd(TerminalView *view,int fd) { if(view) view->fd=fd; }
+void view_set_session(TerminalView *view,KtySession *session) { if(view) view->session=session; }
 
 int popup_getch(void) {
     wrefresh(window);
@@ -371,7 +366,7 @@ int popup_getch(void) {
         if(current.ws_row>2) current.ws_row-=2;
         if(current.ws_col>2) current.ws_col-=2;
         view_resize(active,current.ws_row,current.ws_col);
-        if(active->fd>=0) ioctl(active->fd,TIOCSWINSZ,&current);
+        if(active->session) plat_session_resize(active->session,current.ws_row,current.ws_col);
         resizeterm(current.ws_row+2,current.ws_col+2);
         cancelled=1;
         return 27;
@@ -392,7 +387,7 @@ int popup_getch(void) {
                 if(size.ws_row>2) size.ws_row-=2;
                 if(size.ws_col>2) size.ws_col-=2;
                 view_resize(active,size.ws_row,size.ws_col);
-                if(active->fd>=0) ioctl(active->fd,TIOCSWINSZ,&size);
+                if(active->session) plat_session_resize(active->session,size.ws_row,size.ws_col);
             }
             return 27; /* Close cleanly; reopen at the new dimensions. */
         }

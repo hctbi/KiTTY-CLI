@@ -1,0 +1,21 @@
+--- a/windows/wincons.c
++++ b/windows/wincons.c
+@@ -147,7 +147,7 @@
+ 	return 0;
+     }
+ 
+-    fputs(console_continue_prompt, stderr);
++    fputs("Continue with connection? (Y/n, Enter to accept) ", stderr);
+     fflush(stderr);
+ 
+     hin = GetStdHandle(STD_INPUT_HANDLE);
+@@ -157,7 +157,8 @@
+     ReadFile(hin, line, sizeof(line) - 1, &i, NULL);
+     SetConsoleMode(hin, savemode);
+ 
+-    if (line[0] == 'y' || line[0] == 'Y') {
++    if (i > 0 &&
++        (line[0] == 'y' || line[0] == 'Y' || line[0] == '\n' || line[0] == '\r')) {
+ 	return 1;
+     } else {
+         fputs(console_abandoned_msg, stderr);

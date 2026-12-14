@@ -1,3 +1,6 @@
 /build/
+/build-win/
 /kitty-cli
+/kitty-cli.exe
+/kty.exe
 /build.log

@@ -1,0 +1,30 @@
+--- a/windows/wincons.c
++++ b/windows/wincons.c
+@@ -64,8 +64,8 @@
+         prompt = hk_wrongmsg_interactive_prompt;
+     } else {                           /* key was absent */
+         common_fmt = hk_absentmsg_common_fmt;
+-        intro = hk_absentmsg_interactive_intro;
+-        prompt = hk_absentmsg_interactive_prompt;
++        intro = "Compare the fingerprint with a trusted source.\n";
++        prompt = "Trust host key? (y saves, Enter/n connects once, q cancels, i for details) ";
+     }
+ 
+     FingerprintType fptype_default =
+@@ -120,6 +120,16 @@
+ 
+     /* In case of misplaced reflexes from another program, also recognise 'q'
+      * as 'abandon connection rather than trust this key' */
++    if (ret == 1) {
++        if (line[0] == 'y' || line[0] == 'Y') {
++            store_host_key(host, port, keytype, keystr);
++        } else if (line[0] != '\r' && line[0] != '\n' &&
++                   line[0] != 'n' && line[0] != 'N') {
++            fputs(console_abandoned_msg, stderr);
++            return 0;
++        }
++        return 1;
++    }
+     if (line[0] != '\0' && line[0] != '\r' && line[0] != '\n' &&
+         line[0] != 'q' && line[0] != 'Q') {
+ 	if (line[0] == 'y' || line[0] == 'Y')

@@ -2,7 +2,9 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
+#ifndef _WIN32
 #include <regex.h>
+#endif
 #include "putty.h"
 #include "terminal.h"
 #include "kitty_syntax.h"
@@ -109,6 +111,48 @@ void kitty_syntax_highlight(termchar *line, int cols) {
 /* Função para destacar portas Cisco em Azul Claro (Ciano) */
 void highlight_cisco_ports(termchar *line, int cols)
 {
+#ifdef _WIN32
+    /* Equivalent to (Gi|GigabitEthernet|Fa|FastEthernet|Ten|Twe|Te|Eth)[0-9]+(/[0-9]+)+ (case-insensitive) */
+    static const char *const prefixes[] = {
+        "GigabitEthernet", "FastEthernet", "Ten", "Twe", "Eth", "Gi", "Fa", "Te"
+    };
+    int max_len = (cols < 511) ? cols : 511;
+    for (int pos = 0; pos < max_len; ) {
+        int matched_prefix = 0;
+        for (size_t p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+            const char *pref = prefixes[p];
+            int plen = (int)strlen(pref);
+            if (pos + plen >= max_len) continue;
+            int ok = 1;
+            for (int k = 0; k < plen; k++) {
+                char c = (char)(line[pos + k].chr & 0xFF);
+                if (tolower((unsigned char)c) != tolower((unsigned char)pref[k])) { ok = 0; break; }
+            }
+            if (ok) { matched_prefix = plen; break; }
+        }
+        if (!matched_prefix) { pos++; continue; }
+        int cur = pos + matched_prefix;
+        int d1 = 0;
+        while (cur < max_len && isdigit((unsigned char)(line[cur].chr & 0xFF))) { cur++; d1++; }
+        if (!d1) { pos++; continue; }
+        int slashes = 0;
+        while (cur < max_len && (char)(line[cur].chr & 0xFF) == '/') {
+            int next = cur + 1, d2 = 0;
+            while (next < max_len && isdigit((unsigned char)(line[next].chr & 0xFF))) { next++; d2++; }
+            if (!d2) break;
+            cur = next;
+            slashes++;
+        }
+        if (!slashes) { pos++; continue; }
+        for (int k = pos; k < cur; k++) {
+            line[k].attr &= ~ATTR_FGMASK;
+            line[k].attr |= (OSC4_COLOUR_cyan << ATTR_FGSHIFT);
+            line[k].attr &= ~ATTR_BOLD;
+            line[k].truecolour.fg = optionalrgb_none;
+        }
+        pos = cur;
+    }
+#else
     static regex_t regex_cisco;
     static bool regex_compiled = false;
 
@@ -150,6 +194,7 @@ void highlight_cisco_ports(termchar *line, int cols)
         /* Avança para procurar se há mais portas na mesma linha */
         offset = end;
     }
+#endif
 }
 
     

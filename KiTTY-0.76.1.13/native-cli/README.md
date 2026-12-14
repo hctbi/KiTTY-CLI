@@ -1,6 +1,6 @@
-# KiTTY CLI nativo para Linux — versão inicial
+# KiTTY CLI nativo para Linux e Windows
 
-Aplicação em C com menus ncurses e o motor SSH do KiTTY/PuTTY ligado ao próprio executável. Não executa o cliente OpenSSH e não precisa de Python para funcionar. O teste de interface usa Python apenas para automatizar um terminal.
+Aplicação em C com interface de terminal e o motor SSH do KiTTY/PuTTY ligado ao próprio executável. Não executa o cliente OpenSSH e não precisa de Python para funcionar. Suporta Linux/WSL (`kitty-cli` / `kty`) e Windows 10 (1809+) / Windows 11 no CMD, PowerShell e Windows Terminal (`kitty-cli.exe` / `kty.exe`). O teste de interface no Linux usa Python apenas para automatizar um terminal.
 
 ## Executar
 
@@ -28,7 +28,22 @@ As sessões guardam nome, destino, usuário, porta, caminho da chave privada e, 
 
 Em **Configurações → Realce de sintaxe**, escolha quais palavras e interfaces Cisco recebem destaque. Enter alterna o item e Esc volta. A opção de realce geral controla todas as regras e as escolhas são salvas.
 
-## Compilar
+## Compilar no Windows (CMD e PowerShell)
+
+Requer Windows 10 (1809+) ou Windows 11 e `gcc` (MinGW-W64 x86_64 UCRT) no PATH. O `libvterm` 0.3.3 já está incluído em `native-cli/third_party/libvterm/` e o backend Windows do Plink é compilado direto de `0.76_My_PuTTY/`.
+
+Na pasta `KiTTY-0.76.1.13`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File native-cli/build-win.ps1
+.\native-cli\kitty-cli.exe --self-test
+.\native-cli\kitty-cli.exe --backend -V
+.\native-cli\kty.exe
+```
+
+O build gera `native-cli/kitty-cli.exe` e `native-cli/kty.exe` como binários standalone (sem DLLs externas). As configurações ficam em `%APPDATA%\kitty-cli\native.dat` (mesmo formato `KITCLI3` do Linux). Use `-Clean` no script para refazer a árvore `native-cli/build-win/`.
+
+## Compilar no Linux e WSL
 
 São necessários compilador C, make, bibliotecas/cabeçalhos ncurses e libvterm e o arquivo `putty-0.76.tar.gz` na pasta imediatamente acima do projeto. No Arch, as dependências são fornecidas por `base-devel`, `ncurses` e `libvterm`.
 

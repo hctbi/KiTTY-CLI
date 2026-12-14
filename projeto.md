@@ -23,7 +23,11 @@ Os módulos legados da raiz incluem `kitty.c` e `kitty.h` para código central d
 
 ## Compilar, executar e transferir para outro PC
 
-A versão atual é Linux, inclusive Arch no WSL. Ela usa um compilador C, make, patch, tar, ncurses de caracteres largos e libvterm. Python é usado pelos testes de interface. O binário de Linux não é um executável Windows. Um porte para Windows precisaria de outra implementação para o pseudoterminal, processos, teclado e console, além de revalidar as dependências e a compilação.
+A versão atual suporta **Linux (inclusive Arch no WSL)** e **Windows 10 (1809+) / Windows 11** rodando sobre **CMD**, **PowerShell** e **Windows Terminal**.
+
+### Linux e WSL
+
+Usa um compilador C, make, patch, tar, ncurses de caracteres largos e libvterm. Python é usado pelos testes de interface.
 
 A partir da pasta externa `KiTTY/`, em um Arch com as dependências instaladas:
 
@@ -34,7 +38,23 @@ sh native-cli/build.sh
 ./native-cli/kitty-cli
 ```
 
-Em Arch, os pacotes de build indicados pelo projeto são `base-devel`, `ncurses` e `libvterm`. O binário final está em `KiTTY-0.76.1.13/native-cli/kitty-cli`. Um link simbólico em `~/.local/bin/kty` pode apontar para ele. Formas de uso:
+Em Arch, os pacotes de build indicados pelo projeto são `base-devel`, `ncurses` e `libvterm`. O binário final está em `KiTTY-0.76.1.13/native-cli/kitty-cli`. Um link simbólico em `~/.local/bin/kty` pode apontar para ele.
+
+### Windows 10/11 (CMD, PowerShell e Windows Terminal)
+
+Usa `gcc` (MinGW-W64 x86_64 UCRT) e PowerShell. O build compila o backend Windows do Plink diretamente a partir de `0.76_My_PuTTY/` (inclusive `windows/` e `charset/`), os fontes embutidos do `libvterm` 0.3.3 em `native-cli/third_party/libvterm/`, `kitty_syntax.c` e a camada Windows (`platform_win.c` e `popup_win.c`), sem precisar de `putty-0.76.tar.gz`, `ncurses` ou DLLs externas.
+
+A partir de `KiTTY-0.76.1.13`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File native-cli/build-win.ps1
+.\native-cli\kitty-cli.exe --self-test
+.\native-cli\kty.exe
+```
+
+O script gera `native-cli/kitty-cli.exe` e uma cópia em `native-cli/kty.exe` ligadas estaticamente a `libgcc` (dependendo apenas das DLLs nativas do Windows 10/11). Passe `-Clean` para recriar `native-cli/build-win/` do zero.
+
+Formas de uso (Linux `kty` ou Windows `kty.exe`):
 
 ```sh
 kty
@@ -53,7 +73,14 @@ O argumento IPv4 abre uma conexão com o perfil de credenciais ativo. `--session
 2. Corrige, na cópia de compilação, o include de `noterm.c`, remove `winerror.h` de `sshshare.c` e ajusta `rxvt_homeend` para o tipo booleano esperado pelo build Unix.
 3. Aplica os dois patches de prompts em `unix/uxcons.c`. O script verifica marcadores antes de aplicar cada patch a uma árvore já preparada.
 4. Executa `make -j2 plink`. Compila uma segunda entrada a partir de `unix/uxplink.c` com `-Dmain=kitty_backend_main`. O `main` da aplicação permanece o de `native-cli/main.c`.
-5. Gera `kitty-link.mk` para consultar `plink_OBJECTS` no Makefile e exclui o `unix/uxplink.o` que tem o `main` original. Liga os objetos resultantes com UI, popup, realce, `libversion.a`, `ncursesw`, `vterm`, `util` e `m`.
+5. Gera `kitty-link.mk` para consultar `plink_OBJECTS` no Makefile e exclui o `unix/uxplink.o` que tem o `main` original. Liga os objetos resultantes com UI (`main.c`), popup (`popup.c`), plataforma (`platform_unix.c`), realce (`kitty_syntax.c`), `libversion.a`, `ncursesw`, `vterm`, `util` e `m`.
+
+### O que o build-win.ps1 faz
+
+1. Copia os fontes de `0.76_My_PuTTY/` (`*.[ch]`, `windows/*.[ch]` e `charset/*.[ch]`) para `native-cli/build-win/putty/`, sem alterar os arquivos versionados.
+2. Corrige na cópia o include de `noterm.c`, ajusta `rxvt_homeend` para booleano sem `MOD_PERSO`, neutraliza a verificação sem guarda de `MOD_PERSO` em `windows/winstore.c` e aplica em `windows/wincons.c` as políticas de prompt de `win-weak-crypto-enter.patch` e `win-unknown-host-enter.patch`.
+3. Compila os objetos do Plink Windows, `windows/winplink.c` com `-Dmain=kitty_backend_main`, o `libvterm` 0.3.3 em `native-cli/third_party/libvterm/`, `kitty_syntax.c`, `main.c`, `popup_win.c` e `platform_win.c`.
+4. Liga tudo em `native-cli/kitty-cli.exe` (e copia para `native-cli/kty.exe`) com `-static-libgcc` e apenas bibliotecas do sistema Windows (`ws2_32`, `advapi32`, `user32`, `kernel32`, etc.).
 
 A sobreposição do fork é copiada apenas no preparo inicial. Se editar um arquivo de `0.76_My_PuTTY/`, ou alterar um patch já aplicado, preserve uma cópia do build se precisar inspecioná-lo e gere a árvore novamente para incorporar a mudança. `main.c`, `popup.c` e `kitty_syntax.c` são recompilados direto dos fontes a cada execução do script. No outro PC, leve o pacote `putty-0.76.tar.gz` junto da pasta interna e prefira gerar um build local. O executável pronto não usa o pacote em tempo de execução.
 
@@ -81,9 +108,9 @@ Equipamento → SSH → saída do filho pelo PTY → libvterm da aba
                            moldura, realce e abas ← view_present
 ```
 
-O processo pai executa a interface. Cada aba é criada com `forkpty()`, que entrega um pseudoterminal ao filho e um descritor ao pai. O filho chama o motor SSH ligado ao executável. Ele recebe parâmetros de usuário, porta, chave e senha conforme a sessão. A opção `-no-antispoof` retira a confirmação pós-autenticação do Plink. A verificação de chave de host continua no backend.
+O processo pai executa a interface. No Linux, cada aba é criada com `forkpty()`, que entrega um pseudoterminal ao filho e um descritor ao pai, e o filho chama `kitty_backend_main` diretamente. No Windows, cada aba usa **ConPTY** (`CreatePseudoConsole`) e inicia um processo filho `kitty-cli.exe --backend` com os parâmetros da sessão (a senha, quando configurada, é passada via variável de ambiente privada `KITTY_CLI_PW`, removida imediatamente no filho antes de chamar `kitty_backend_main`, evitando exposição na linha de comando). A opção `-no-antispoof` retira a confirmação pós-autenticação do Plink. A verificação de chave de host continua no backend.
 
-O pai opera o teclado em modo raw durante a sessão. `select()` monitora o teclado e todos os PTYs durante o laço de sessões. Cada aba tem sua própria instância do libvterm, saída, cursor e histórico. A aba em primeiro plano é desenhada com uma moldura. As abas em segundo plano podem sinalizar atividade com `*`. Os popups usam ncurses, mantêm a barra de abas e mostram o terminal remoto ao fundo. Durante menus e popups, `popup_getch` chama `pump_menu_sessions` para ler os PTYs com dados disponíveis. `receive_tab` alimenta a tela virtual tanto nesses menus quanto no laço SSH. Uma falha deixa a aba selecionável com a saída anterior, e **Reconectar** cria um novo processo associado à tela da mesma aba. A aba sem PTY não recebe digitação nem colagem. Uma saída normal pendente enquanto um menu está aberto é descartada pelo laço de sessões quando ele retoma. Os menus consultam os PTYs a cada ciclo de entrada, com espera de até 50 ms enquanto o usuário está ocioso.
+O pai opera o teclado em modo raw durante a sessão (no Windows, via `ReadConsoleInputW`, traduzindo teclado, mouse e `WINDOW_BUFFER_SIZE_EVENT` para o mesmo formato VT100/SGR usado pelo núcleo em `main.c`). `select()` (Linux) ou threads de leitura + `WaitForMultipleObjects` (Windows) monitoram entrada e todas as abas. Cada aba tem sua própria instância do libvterm, saída, cursor e histórico. A aba em primeiro plano é desenhada com uma moldura. As abas em segundo plano podem sinalizar atividade com `*`. No Linux os popups usam ncurses; no Windows `popup_win.c` desenha menus e popups diretamente em ANSI/VT100 + UTF-8 sobre o terminal remoto ao fundo. Durante menus e popups, `popup_getch` chama `pump_menu_sessions` para ler as sessões com dados disponíveis. `receive_tab` alimenta a tela virtual tanto nesses menus quanto no laço SSH. Uma falha deixa a aba selecionável com a saída anterior, e **Reconectar** cria um novo processo associado à tela da mesma aba. A aba sem conexão ativa não recebe digitação nem colagem. Uma saída normal pendente enquanto um menu está aberto é descartada pelo laço de sessões quando ele retoma. Os menus consultam as sessões a cada ciclo de entrada, com espera de até 50 ms enquanto o usuário está ocioso.
 
 Ao encerrar uma aba, o código libera a tela virtual, fecha o PTY, sinaliza o filho e faz `waitpid`. Ao sair do programa, todas as abas são fechadas e o terminal local recupera seu modo anterior. A aplicação usa uma única tela alternativa local. A troca de abas e os redesenhos do conteúdo não limpam a tela inteira, para evitar a piscada da moldura.
 
@@ -131,12 +158,18 @@ Ao encerrar uma aba, o código libera a tela virtual, fecha o PTY, sinaliza o fi
 | `view_selection_copy`, `append_selection`, `emit_character` | Extraem células selecionadas em UTF-8, com separação entre linhas, e codificam caracteres Unicode. |
 | `view_present`, `view_replay`, `emit_colour`, `emit_style` | Projetam a tela virtual no terminal com sequências ANSI, atributos e cursor correto. A viewport começa dentro da moldura. Espaços de preenchimento são desenhados mesmo quando uma linha de histórico é menor do que a largura atual. |
 
+### Camada de plataforma e UI Windows
+
+- [platform.h](KiTTY-0.76.1.13/native-cli/platform.h), [platform_unix.c](KiTTY-0.76.1.13/native-cli/platform_unix.c) e [platform_win.c](KiTTY-0.76.1.13/native-cli/platform_win.c): abstraem inicialização/restauração do terminal, sinais/Console Ctrl Handler, redimensionamento, modos de entrada, clipboard (Wayland/X11/WSL/tmux no Unix; Win32 `CF_UNICODETEXT` no Windows), caminho e gravação atômica de `native.dat`, integração tmux (Unix) e ciclo de vida das sessões (`forkpty`/`select` no Unix; ConPTY + thread leitora + `WaitForMultipleObjects` + `ReadConsoleInputW` no Windows).
+- [popup_win.c](KiTTY-0.76.1.13/native-cli/popup_win.c): implementa `TerminalView` (`libvterm`) e os menus/popups em ANSI/VT100 + UTF-8 no Windows, compatível com a interface de [popup.h](KiTTY-0.76.1.13/native-cli/popup.h) sem depender de `ncurses` ou `PDCurses`.
+- `third_party/libvterm/`: fontes C99 do `libvterm` 0.3.3 (licença MIT) usados na compilação estática do executável Windows.
+
 ### Realce e segurança dos prompts
 
-`kitty_syntax.c` guarda a tabela `default_rules`. `is_word_char` define as fronteiras de palavra. `kitty_syntax_highlight_mask` aplica as regras habilitadas e chama `highlight_cisco_ports` para interfaces Cisco, incluindo Gi, GigabitEthernet, Fa, FastEthernet, Ten, Twe, Te e Eth. `kitty_syntax_rule_count` e `kitty_syntax_rule_name` alimentam a tela de configuração. `kitty_syntax_highlight` serve aos chamadores que querem todas as regras. A máscara persistida usa posições da tabela. Ao inserir regras no meio ou mudar a ordem, planeje a migração dos bits antigos. A exibição em blocos pode não realçar palavras divididas por controle ANSI.
+`kitty_syntax.c` guarda a tabela `default_rules`. `is_word_char` define as fronteiras de palavra. `kitty_syntax_highlight_mask` aplica as regras habilitadas e chama `highlight_cisco_ports` para interfaces Cisco, incluindo Gi, GigabitEthernet, Fa, FastEthernet, Ten, Twe, Te e Eth (usando `regex.h` no Unix e um parser equivalente em C puro no Windows). `kitty_syntax_rule_count` e `kitty_syntax_rule_name` alimentam a tela de configuração. `kitty_syntax_highlight` serve aos chamadores que querem todas as regras. A máscara persistida usa posições da tabela. Ao inserir regras no meio ou mudar a ordem, planeje a migração dos bits antigos. A exibição em blocos pode não realçar palavras divididas por controle ANSI.
 
-- [weak-crypto-enter.patch](KiTTY-0.76.1.13/native-cli/weak-crypto-enter.patch) modifica `console_confirm_weak_crypto_primitive`: Enter ou y aceita o aviso de algoritmo legado, n recusa. Falha de leitura e final de arquivo não confirmam.
-- [unknown-host-enter.patch](KiTTY-0.76.1.13/native-cli/unknown-host-enter.patch) modifica `console_verify_ssh_host_key`: para chave ainda desconhecida, Enter ou n conecta uma vez, y grava, i exibe detalhes e q cancela. Para chave conhecida que mudou, Enter continua cancelando. A impressão digital permanece visível para comparação com uma fonte confiável.
+- [weak-crypto-enter.patch](KiTTY-0.76.1.13/native-cli/weak-crypto-enter.patch) / [win-weak-crypto-enter.patch](KiTTY-0.76.1.13/native-cli/win-weak-crypto-enter.patch) modificam `console_confirm_weak_crypto_primitive`: Enter ou y aceita o aviso de algoritmo legado, n recusa. Falha de leitura e final de arquivo não confirmam.
+- [unknown-host-enter.patch](KiTTY-0.76.1.13/native-cli/unknown-host-enter.patch) / [win-unknown-host-enter.patch](KiTTY-0.76.1.13/native-cli/win-unknown-host-enter.patch) modificam `console_verify_ssh_host_key`: para chave ainda desconhecida, Enter ou n conecta uma vez, y grava, i exibe detalhes e q cancela. Para chave conhecida que mudou, Enter continua cancelando. A impressão digital permanece visível para comparação com uma fonte confiável.
 
 ## Operação e mudanças entregues
 
@@ -152,7 +185,7 @@ Ao encerrar uma aba, o código libera a tela virtual, fecha o PTY, sinaliza o fi
 
 ## Dados locais e compatibilidade
 
-O arquivo `native.dat` fica em `$XDG_CONFIG_HOME/kitty-cli/` ou em `~/.config/kitty-cli/`. A escrita usa `mkstemp` e `rename`, com permissão 0600. O armazenamento é binário e usa o layout das estruturas C. O leitor aceita versões antigas com base no tamanho e no marcador. A versão corrente ainda usa `KITCLI3`, com credenciais, padrões de IP e metadados de favoritos e grupos anexados ao fim. Preserve ordenação e tamanhos dos campos existentes, ou introduza uma versão de formato com migração explícita.
+No Linux, o arquivo `native.dat` fica em `$XDG_CONFIG_HOME/kitty-cli/` ou em `~/.config/kitty-cli/`, gravado com `mkstemp` e `rename` (permissão 0600). No Windows, fica em `%APPDATA%\kitty-cli\native.dat` (ou `%XDG_CONFIG_HOME%\kitty-cli\native.dat`, se definida), gravado atomicamente via arquivo temporário e `MoveFileExA`. O armazenamento é binário e usa o layout das estruturas C (`KITCLI3`), compatível entre as duas plataformas. O leitor aceita versões antigas com base no tamanho e no marcador. Preserve ordenação e tamanhos dos campos existentes, ou introduza uma versão de formato com migração explícita.
 
 Senhas salvas podem existir em texto legível dentro desse arquivo. Permissões 0600 restringem acesso local, mas não criptografam os registros. O Plink recebe a senha por argumentos passados à chamada C no processo filho, sem passar a senha para um comando no shell. O cache de chaves de host pertence à camada de armazenamento do PuTTY Unix e é separado de `native.dat`. Não compartilhe arquivos de configuração reais como se fossem fontes ou fixtures.
 

@@ -1,27 +1,18 @@
+#ifndef _WIN32
 #define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <termios.h>
-#include <sys/ioctl.h>
-#include <sys/select.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <pty.h>
-#include <arpa/inet.h>
 #include <locale.h>
-#include <poll.h>
 #include <wchar.h>
 #include "putty.h"
 #include "terminal.h"
 #include "kitty_syntax.h"
-#include <ncurses.h>
+#include "platform.h"
 #include "popup.h"
 static WINDOW *ui;
 
@@ -50,32 +41,11 @@ static Config cfg;
 static const char default_ip_patterns[]="*.*.255.*, *.*.0.*, *.*.199.*";
 static char configfile[1100], self[1024], notice[256];
 
-static volatile sig_atomic_t resized;
-static volatile sig_atomic_t quitting;
-static struct termios application_termios;
-static pid_t application_owner;
-static const char extended_keys_on[]="\033[>1u\033[>4;1m\033[?1002h\033[?1006h";
-static int extended_keys_enabled;
-static const char extended_keys_off[]="\033[<u\033[>4;0m\033[?1002l\033[?1006l";
-static void application_leave(void) {
-    if(getpid()!=application_owner) return;
-    const char *leave="\033[0m\033[r\033[?25h\033[?1049l";
-    (void)write(1,leave,strlen(leave));
-    tcsetattr(0,TCSANOW,&application_termios);
-}
-static void stop(int sig) { (void)sig; quitting=1; }
 static void copy(char *dst, const char *src, size_t n) { snprintf(dst,n,"%s",src); }
 static char frame[32768];
 static size_t frame_length;
 static int drawing_frame;
-static void write_terminal(const char *data,size_t len) {
-    while(len) {
-        ssize_t n=write(1,data,len);
-        if(n<0 && errno==EINTR) continue;
-        if(n<=0) break;
-        data+=n; len-=n;
-    }
-}
+static void write_terminal(const char *data,size_t len) { plat_write_stdout(data,len); }
 static void writebytes(const void *data,size_t len) {
     if(!drawing_frame) { write_terminal(data,len); return; }
     if(len>sizeof frame-frame_length) {
@@ -85,102 +55,26 @@ static void writebytes(const void *data,size_t len) {
     if(len>sizeof frame) write_terminal(data,len);
     else { memcpy(frame+frame_length,data,len); frame_length+=len; }
 }
-static void session_keys(int enabled) {
-    if(extended_keys_enabled==enabled) return;
-    extended_keys_enabled=enabled;
-    if(enabled) writebytes(extended_keys_on,sizeof extended_keys_on-1);
-    else writebytes(extended_keys_off,sizeof extended_keys_off-1);
-}
-static int capture_command(char *const args[],char *result,size_t size) {
-    int descriptors[2]; if(pipe(descriptors)) return -1;
-    pid_t pid=fork();
-    if(pid<0) { close(descriptors[0]); close(descriptors[1]); return -1; }
-    if(!pid) {
-        dup2(descriptors[1],1);
-        int null=open("/dev/null",O_WRONLY); if(null>=0) { dup2(null,2); close(null); }
-        close(descriptors[0]); close(descriptors[1]);
-        execvp(args[0],args); _exit(127);
-    }
-    close(descriptors[1]); size_t used=0; char buffer[1024]; ssize_t n;
-    while((n=read(descriptors[0],buffer,sizeof buffer))!=0) {
-        if(n<0) { if(errno==EINTR) continue; break; }
-        for(ssize_t i=0;i<n && used+1<size;i++) result[used++]=buffer[i];
-    }
-    close(descriptors[0]); if(size) result[used]=0;
-    int status=0; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return -1;
-    return WIFEXITED(status)?WEXITSTATUS(status):-1;
-}
-static void send_to_session(int fd,const char *data,size_t length) {
-    while(length) {
-        ssize_t sent=write(fd,data,length);
-        if(sent<0 && errno==EINTR && !quitting) continue;
-        if(sent<=0) break;
-        data+=sent;
-        length-=sent;
-    }
-}
-
-static void clipboard_paste(int fd) {
-    char *wayland[]={"wl-paste","--no-newline",NULL};
-    char *x11[]={"xclip","-selection","clipboard","-out",NULL};
-    char *windows[]={"powershell.exe","-NoProfile","-NonInteractive","-Command",
-                     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Write((Get-Clipboard -Raw))",NULL};
-    char *tmux[]={"tmux","save-buffer","-",NULL};
-    char **providers[]={getenv("WAYLAND_DISPLAY")?wayland:NULL,getenv("DISPLAY")?x11:NULL,
-                       getenv("WSL_DISTRO_NAME")?windows:NULL,getenv("TMUX")?tmux:NULL};
+static void clipboard_paste(KtySession *session) {
     char text[65537];
-    for(size_t i=0;i<sizeof providers/sizeof *providers;i++) {
-        if(!providers[i] || capture_command(providers[i],text,sizeof text)!=0) continue;
-        size_t length=strlen(text);
-        if(!length) return;
-        if(length==sizeof text-1) break;
-        size_t out=0;
-        for(size_t j=0;j<length;j++) {
-            if(text[j]=='\r' && j+1<length && text[j+1]=='\n') continue;
-            text[out++]=text[j]=='\n'?'\r':text[j];
-        }
-        send_to_session(fd,text,out);
-        return;
+    size_t length=plat_clipboard_read(text,sizeof text);
+    if(!length) { writebytes("\a",1); return; }
+    if(length>=sizeof text-1) { writebytes("\a",1); return; }
+    size_t out=0;
+    for(size_t j=0;j<length;j++) {
+        if(text[j]=='\r' && j+1<length && text[j+1]=='\n') continue;
+        text[out++]=text[j]=='\n'?'\r':text[j];
     }
-    writebytes("\a",1);
+    plat_session_write(session,text,out);
 }
-
 static void configure_tmux_shortcut(void) {
-    if(cfg.menu_key!=10 || !getenv("TMUX")) return;
-    char binding[4096], normalized[4096];
-    char *list[]={"tmux","list-keys","-T","root","C-j",NULL};
-    if(capture_command(list,binding,sizeof binding)!=0) return;
-    if(strstr(binding,"#{m/r:^(kty|kitty-cli)$,#{pane_current_command}}")) return;
-    size_t used=0;
-    for(size_t i=0;binding[i] && used+1<sizeof normalized;i++) {
-        if(isspace((unsigned char)binding[i])) {
-            if(used && normalized[used-1]!=' ') normalized[used++]=' ';
-        } else normalized[used++]=binding[i];
-    }
-    if(used && normalized[used-1]==' ') used--;
-    normalized[used]=0;
-    /* Replace only the known pane-navigation binding. Other user commands
-     * remain untouched. The condition preserves navigation outside KiTTY. */
-    if(strcmp(normalized,"bind-key -T root C-j select-pane -D") &&
-       strcmp(normalized,"bind-key -n C-j select-pane -D")) {
-        copy(notice,"tmux captura Ctrl+J; existe outro comando associado a essa tecla.",sizeof notice);
-        return;
-    }
-    char *bind[]={"tmux","bind-key","-T","root","C-j","if-shell","-F",
-        "#{m/r:^(kty|kitty-cli)$,#{pane_current_command}}","send-keys C-j","select-pane -D",NULL};
-    if(capture_command(bind,binding,sizeof binding)!=0)
-        copy(notice,"Não foi possível liberar Ctrl+J no tmux.",sizeof notice);
+    plat_configure_tmux(cfg.menu_key,notice,sizeof notice);
 }
 static void initconfig(void) {
-    const char *base=getenv("XDG_CONFIG_HOME"), *home=getenv("HOME");
-    char dir[1024]; int legacy_shortcuts=0;
+    int legacy_shortcuts=0;
     memset(&cfg,0,sizeof cfg); memcpy(cfg.magic,"KITCLI3",8); cfg.search_key=6; cfg.menu_key=10; cfg.save_key=19; cfg.colour=1;
     copy(cfg.ip_patterns,default_ip_patterns,sizeof cfg.ip_patterns);
-    if(base && base[0]=='/') snprintf(dir,sizeof dir,"%s/kitty-cli",base);
-    else snprintf(dir,sizeof dir,"%s/.config/kitty-cli",home?home:".");
-    /* mkdir the XDG parent as well for a fresh home directory. */
-    char parent[1024]; copy(parent,dir,sizeof parent); char *slash=strrchr(parent,'/'); if(slash) { *slash=0; mkdir(parent,0700); }
-    mkdir(dir,0700); snprintf(configfile,sizeof configfile,"%s/native.dat",dir);
+    plat_config_path(configfile,sizeof configfile);
     FILE *f=fopen(configfile,"rb");
     if(f) {
         Config loaded={0};
@@ -233,20 +127,23 @@ static void initconfig(void) {
     }
 }
 static void persist(void) {
-    char temp[1200]; snprintf(temp,sizeof temp,"%s.XXXXXX",configfile); int fd=mkstemp(temp);
-    if(fd<0) { copy(notice,"Falha ao salvar configurações.",sizeof notice); return; }
-    FILE *f=fdopen(fd,"wb"); if(!f) { close(fd); unlink(temp); return; }
-    int ok=fwrite(&cfg,1,sizeof cfg,f)==sizeof cfg; if(fclose(f)) ok=0;
-    if(!ok || rename(temp,configfile)) { unlink(temp); copy(notice,"Falha ao salvar configurações.",sizeof notice); }
+    if(!plat_save_atomic(configfile,&cfg,sizeof cfg))
+        copy(notice,"Falha ao salvar configurações.",sizeof notice);
 }
 static int menu_keypress(void) {
     int key=popup_getch();
-    if(key==24) { quitting=1; return 27; }
+    if(key==24) { plat_request_quit(); return 27; }
     return key;
 }
 static attr_t accent, border_style;
 static void ui_begin(void) {
     popup_initialize();
+#ifdef _WIN32
+    curs_set(0);
+    ui=popup_window();
+    accent=A_BOLD|A_CYAN;
+    border_style=A_BOLD|A_WHITE;
+#else
     set_escdelay(25);
     cbreak();
     noecho();
@@ -261,6 +158,7 @@ static void ui_begin(void) {
         if(COLOR_PAIRS>83 && init_pair(83,COLOR_WHITE,-1)==OK)
             border_style|=COLOR_PAIR(83);
     }
+#endif
 }
 static void ui_text(int row,int col,const char *text,attr_t style) {
     int width=getmaxx(ui)-col-1;
@@ -289,7 +187,7 @@ static void menu_hint(const char *hint) {
 static int choose_expandable(const char *heading,const char **items,int count,
                              int group,const char **children,int child_count) {
     int current=0, expanded=0;
-    while(!quitting) {
+    while(!plat_quitting()) {
         title(heading);
         int rows=getmaxy(ui)-6;
         if(rows<1) rows=1;
@@ -305,7 +203,7 @@ static int choose_expandable(const char *heading,const char **items,int count,
         menu_hint("↑↓ / j k  navegar    ↵ / espaço  selecionar    esc  voltar");
         wrefresh(ui);
         int ch=menu_keypress();
-        if(quitting) return -1;
+        if(plat_quitting()) return -1;
         if(ch==27) {
             if(!expanded) return -1;
             expanded=0;
@@ -341,7 +239,7 @@ static void show_connection_profile(int profile) {
 static int ui_readline(char *value, int max, int secret, int *profile) {
     int row,col; getyx(ui,row,col);
     int len=0; value[0]=0;
-    while(!quitting) {
+    while(!plat_quitting()) {
         int ch=menu_keypress();
         if(ch==ERR) continue;
         if(ch==27) return ERR;
@@ -367,7 +265,7 @@ static void search_history(TerminalView *view) {
     if(getmaxx(ui)<5) return;
     const char *prompt=" / ";
     curs_set(1);
-    while(!quitting) {
+    while(!plat_quitting()) {
         char query[128];
         werase(ui);
         const char *label=getmaxx(ui)>20?prompt:" / ";
@@ -426,7 +324,7 @@ static const char *credential_name(int profile) {
 }
 
 static void credentials_menu(void) {
-    while(!quitting) {
+    while(!plat_quitting()) {
         const char *items[CREDENTIAL_LIMIT+1]={"Adicionar perfil"};
         for(int i=0;i<cfg.credential_count;i++) items[i+1]=cfg.credentials[i].name;
         int selected=choose("Perfis de credenciais",items,cfg.credential_count+1);
@@ -493,11 +391,9 @@ static void edit_shortcut(int *target) {
     char text[32]="", message[128]="";
     int len=0, done=0;
     /* Capture real Ctrl combinations without turning Ctrl+C into SIGINT. */
-    struct termios previous_input, shortcut_input;
-    tcgetattr(0,&previous_input); shortcut_input=previous_input; cfmakeraw(&shortcut_input);
+    plat_enter_shortcut_mode();
     raw(); nonl(); noecho(); curs_set(1);
-    tcsetattr(0,TCSANOW,&shortcut_input);
-    while(!quitting && !done) {
+    while(!plat_quitting() && !done) {
         title("Alterar atalho");
         mvwprintw(ui,4,2,"Atual: Ctrl+%c",*target+64);
         mvwprintw(ui,6,2,"Digite J, Ctrl+J ou ^J; ou pressione o atalho.");
@@ -530,14 +426,14 @@ static void edit_shortcut(int *target) {
         if(!done) { len=0; text[0]=0; }
     }
     noraw(); cbreak(); nl(); noecho(); curs_set(0);
-    tcsetattr(0,TCSANOW,&previous_input);
+    plat_leave_shortcut_mode();
 }
 extern int kitty_syntax_rule_count(void);
 extern const char *kitty_syntax_rule_name(int);
 extern void kitty_syntax_highlight_mask(termchar *,int,unsigned);
 
 static void syntax_menu(void) {
-    while(!quitting) {
+    while(!plat_quitting()) {
         int count=kitty_syntax_rule_count();
         char labels[32][80];
         const char *items[33]={"Realce geral"};
@@ -590,9 +486,9 @@ static int match_ip_patterns(const char *patterns,const unsigned char *address) 
 }
 
 static int allowed_ip(const char *ip) {
-    struct in_addr address;
-    return inet_pton(AF_INET,ip,&address)==1 &&
-        match_ip_patterns(cfg.ip_patterns,(const unsigned char *)&address)==1;
+    unsigned char address[4];
+    return plat_parse_ipv4(ip,address) &&
+        match_ip_patterns(cfg.ip_patterns,address)==1;
 }
 
 static void configure_ip_patterns(void) {
@@ -631,7 +527,7 @@ static void settings(void) {
     }
 }
 static int saved_list(Profile *p,int favorites_only,const char *filter,const char *group) {
-    while(!quitting) {
+    while(!plat_quitting()) {
         const char *items[LIMIT];
         char labels[LIMIT][440];
         int indices[LIMIT],count=0;
@@ -642,8 +538,8 @@ static int saved_list(Profile *p,int favorites_only,const char *filter,const cha
                 const char *name=cfg.saved_meta[i].group;
                 if(!!cfg.saved_meta[i].favorite!=favorite) continue;
                 if(group && strcmp(group,name)) continue;
-                if(filter && !strcasestr(profile->name,filter) &&
-                   !strcasestr(profile->host,filter) && !strcasestr(name,filter)) continue;
+                if(filter && !plat_strcasestr(profile->name,filter) &&
+                   !plat_strcasestr(profile->host,filter) && !plat_strcasestr(name,filter)) continue;
                 snprintf(labels[count],sizeof labels[count],"%s%s%s%s — %s",
                          favorite?"★ ":"",name,*name?" / ":"",profile->name,profile->host);
                 items[count]=labels[count];
@@ -727,7 +623,7 @@ static int recent_sessions(Profile *p) {
     return 0;
 }
 static int saved(Profile *p) {
-    while(!quitting) {
+    while(!plat_quitting()) {
         const char *items[]={"Listar sessões salvas","Adicionar manualmente","Conexões recentes",
                              "Favoritos","Grupos","Buscar sessão","Voltar"};
         int n=choose("Sessões salvas",items,7);
@@ -765,15 +661,15 @@ static int main_menu(char *query, size_t size) {
     const char *items[]={"Nova conexão","Sessões salvas","Configurações / usuário / atalhos","Sair","Retomar conexão","Fechar todas as conexões"};
     int last=tab_count?5:3;
     int current=tab_count?4:0; query[0]=0;
-    while(!quitting) {
+    while(!plat_quitting()) {
         title("Conexões — busca rápida");
         wchar_t label[80];
         size_t length=mbstowcs(label,credential_name(cfg.credential_active),79);
         if(length!=(size_t)-1) {
             label[length]=L'\0';
-            int width=wcswidth(label,length);
+            int width=plat_wcswidth(label,length);
             int columns=getmaxx(ui);
-            while(width>columns-4 && length) width=wcswidth(label,--length);
+            while(width>columns-4 && length) width=plat_wcswidth(label,--length);
             if(width>0) {
                 int column=columns-width-2;
                 int row=column>=28?1:2;
@@ -862,19 +758,18 @@ static int pick_ip(Output *o, Profile *p) {
     int result=ui_readline(query,sizeof query-1,0,&profile);
     curs_set(0);
     if(result!=OK) return 0;
-    struct in_addr addr; if(inet_pton(AF_INET,query,&addr)==1) { *p=profile_defaults(profile); copy(p->host,query,sizeof p->host); return 1; }
+    if(plat_parse_ipv4(query,NULL)) { *p=profile_defaults(profile); copy(p->host,query,sizeof p->host); return 1; }
     const char *items[100]; for(int i=o->nips-1,n=0;i>=0;i--) if(allowed_ip(o->ips[i]) && strstr(o->ips[i],query)) items[n++]=o->ips[i];
     int n=0; for(int i=o->nips-1;i>=0;i--) if(allowed_ip(o->ips[i]) && strstr(o->ips[i],query)) n++;
     if(!n) { copy(notice,"Nenhum IP encontrado para a busca.",sizeof notice); return 0; }
     ui=popup_dimensions(16,72);
     int pick=choose("IPs encontrados",items,n); if(pick<0) return 0; *p=profile_defaults(profile); copy(p->host,items[pick],sizeof p->host); return 1;
 }
-static void on_resize(int sig) { (void)sig; resized=1; }
 #define TAB_LIMIT 16
 typedef struct {
     Profile profile;
-    int fd, finished_normally;
-    pid_t pid;
+    KtySession *session;
+    int finished_normally;
     int unread;
     TerminalView *view;
     Output output;
@@ -887,11 +782,7 @@ static char tab_header[TAB_LIMIT*7+1], tab_destination[52];
 static void close_tab(int index) {
     SessionTab *tab=tabs[index];
     view_free(tab->view);
-    if(tab->fd>=0) close(tab->fd);
-    if(tab->pid>0) {
-        kill(tab->pid,SIGHUP);
-        while(waitpid(tab->pid,NULL,0)<0 && errno==EINTR) {}
-    }
+    if(tab->session) plat_session_close(tab->session);
     smemclr(&tab->profile,sizeof tab->profile);
     free(tab);
     memmove(tabs+index,tabs+index+1,(tab_count-index-1)*sizeof *tabs);
@@ -909,79 +800,68 @@ static void close_all_connections(void) {
     copy(notice,"Todas as conexões foram fechadas.",sizeof notice);
 }
 
-static int start_tab_backend(SessionTab *tab,Profile p,struct winsize size,
-                             const struct termios *original) {
-    int master;
-    struct termios child_mode=*original;
-    fflush(NULL);
-    pid_t pid=forkpty(&master,NULL,&child_mode,&size);
-    if(pid<0) return 0;
-    if(!pid) { for(int i=0;i<tab_count;i++) if(tabs[i]->fd>=0) close(tabs[i]->fd);
-        signal(SIGINT,SIG_DFL); signal(SIGTERM,SIG_DFL); char *args[16]; int n=0; args[n++]=self; args[n++]="-ssh"; args[n++]="-t"; args[n++]="-no-antispoof"; args[n++]="-P"; args[n++]=p.port; if(*p.user) { args[n++]="-l"; args[n++]=p.user; } if(*p.key) { args[n++]="-i"; args[n++]=p.key; } if(*p.password) { args[n++]="-pw"; args[n++]=p.password; } args[n++]=p.host; args[n]=NULL; exit(kitty_backend_main(n,args)); }
-    tab->fd=master;
-    tab->pid=pid;
+static int start_tab_backend(SessionTab *tab,Profile p,KtySize size) {
+    KtySession *session=plat_session_start(self,p.host,p.port,p.user,p.key,p.password,size.rows,size.cols);
+    if(!session) return 0;
+    tab->session=session;
     tab->finished_normally=0;
     return 1;
 }
 
 static int receive_tab(SessionTab *tab) {
+    if(!tab->session) return 0;
     char data[4096];
-    ssize_t length=read(tab->fd,data,sizeof data);
-    if(length<0 && (errno==EINTR || errno==EAGAIN)) return 0;
-    if(length<=0) {
-        close(tab->fd);
-        tab->fd=-1;
-        view_set_fd(tab->view,-1);
-        int status;
-        pid_t result;
-        do { result=waitpid(tab->pid,&status,0); } while(result<0 && errno==EINTR);
-        tab->pid=0;
-        tab->finished_normally=result>0 && WIFEXITED(status) && WEXITSTATUS(status)==0;
+    int finished=0;
+    int length=plat_session_read(tab->session,data,sizeof data,&finished);
+    if(length==0) return 0;
+    if(length<0) {
+        plat_session_close(tab->session);
+        tab->session=NULL;
+        view_set_session(tab->view,NULL);
+        tab->finished_normally=finished;
         if(!tab->finished_normally) {
             const char message[]="\r\nConexão interrompida. Ctrl+J → Reconectar.\r\n";
             view_feed(tab->view,message,sizeof message-1);
         }
     } else {
         view_feed(tab->view,data,(size_t)length);
-        output(&tab->output,data,(int)length);
+        output(&tab->output,data,length);
     }
     return 1;
 }
 
 static int pump_menu_sessions(void) {
-    struct pollfd ready[TAB_LIMIT];
-    for(int i=0;i<tab_count;i++) ready[i]=(struct pollfd){.fd=tabs[i]->fd,.events=POLLIN};
-    if(poll(ready,tab_count,0)<=0) return 0;
     int changed=0;
     for(int i=0;i<tab_count;i++) {
-        if(!ready[i].revents || !receive_tab(tabs[i])) continue;
+        if(!tabs[i]->session || !plat_session_poll_ready(tabs[i]->session)) continue;
+        if(!receive_tab(tabs[i])) continue;
         if(i==active_tab) changed=1;
         else tabs[i]->unread=1;
     }
     return changed;
 }
 
-static void open_tab(Profile p, struct winsize size, const struct termios *original) {
+static void open_tab(Profile p, KtySize size) {
     if(tab_count==TAB_LIMIT) { copy(notice,"Limite de 16 abas.",sizeof notice); return; }
-    /* Unix Plink substitutes the system login when -l is omitted. */
+    /* Plink substitutes the system login when -l is omitted. */
     if(!*p.user) {
         ui_begin();
         int confirmed=field("Usuário SSH",p.user,sizeof p.user);
         popup_end();
-        if(!confirmed || !*p.user || quitting) return;
+        if(!confirmed || !*p.user || plat_quitting()) return;
     }
     SessionTab *tab=calloc(1,sizeof *tab);
     if(!tab) return;
-    if(!start_tab_backend(tab,p,size,original)) { free(tab); return; }
+    if(!start_tab_backend(tab,p,size)) { free(tab); return; }
     tab->profile=p;
-    tab->view=view_new(tab->fd,size.ws_row,size.ws_col,allowed_ip);
+    tab->view=view_new(tab->session,size.rows,size.cols,allowed_ip);
     tab->output.silent=1;
     active_tab=tab_count;
     tabs[tab_count++]=tab;
     remember(p);
 }
 
-static void draw_tab(struct winsize size) {
+static void draw_tab(KtySize size) {
     SessionTab *tab=tabs[active_tab];
     tab->unread=0;
     Output drawing={0};
@@ -990,7 +870,7 @@ static void draw_tab(struct winsize size) {
     flush_text(&drawing);
     const char *bar="\0337\033[?7l\033[1;1H\033[1;37m┌";
     writebytes(bar,strlen(bar));
-    int remaining=size.ws_col;
+    int remaining=size.cols;
     memset(tab_right,0,sizeof tab_right);
     size_t header_length=0;
     for(int index=0;index<tab_count && remaining>2;index++) {
@@ -1012,9 +892,9 @@ static void draw_tab(struct winsize size) {
         memcpy(tab_header+header_length,label,length);
         header_length+=length;
         tab_header[header_length++]=']';
-        tab_left[index]=2+size.ws_col-remaining;
+        tab_left[index]=2+size.cols-remaining;
         remaining-=length+2;
-        tab_right[index]=1+size.ws_col-remaining;
+        tab_right[index]=1+size.cols-remaining;
     }
     const Profile *profile=&tab->profile;
     const char *name=*profile->name?profile->name:profile->host;
@@ -1023,7 +903,7 @@ static void draw_tab(struct winsize size) {
     if(remaining>5) {
         int max_name=remaining-4;
         if(max_name>48) max_name=48;
-        snprintf(tab_destination,sizeof tab_destination," %.*s ",max_name,tab->fd<0?"Desconectada / Ctrl+J":name);
+        snprintf(tab_destination,sizeof tab_destination," %.*s ",max_name,!tab->session?"Desconectada / Ctrl+J":name);
         for(char *c=tab_destination;*c;c++)
             if((unsigned char)*c<32 || (unsigned char)*c>=127) *c='?';
         remaining-=strlen(tab_destination);
@@ -1036,16 +916,16 @@ static void draw_tab(struct winsize size) {
         writebytes("\033[0;37m",7);
     }
     writebytes("┐",3);
-    for(int row=2;row<=size.ws_row+1;row++) {
+    for(int row=2;row<=size.rows+1;row++) {
         char edges[64];
         int length=snprintf(edges,sizeof edges,"\033[%d;1H│\033[%d;%dH│",
-                            row,row,size.ws_col+2);
+                            row,row,size.cols+2);
         writebytes(edges,length);
     }
     char bottom[32];
-    int length=snprintf(bottom,sizeof bottom,"\033[%d;1H└",size.ws_row+2);
+    int length=snprintf(bottom,sizeof bottom,"\033[%d;1H└",size.rows+2);
     writebytes(bottom,length);
-    for(int col=0;col<size.ws_col;col++) writebytes("─",3);
+    for(int col=0;col<size.cols;col++) writebytes("─",3);
     const char *finish="┘\033[?7h\0338";
     writebytes(finish,strlen(finish));
     drawing_frame=0;
@@ -1077,58 +957,11 @@ static int decode_keypad(const char *input) {
     return keys[code-57399];
 }
 
-static size_t read_session_key(char *input,size_t capacity) {
-    size_t length=0;
-    while(length+1<capacity) {
-        if(length) {
-            fd_set ready;
-            FD_ZERO(&ready);
-            FD_SET(0,&ready);
-            struct timeval wait={0,25000};
-            if(select(1,&ready,NULL,NULL,&wait)<=0) break;
-        }
-        if(read(0,input+length,1)!=1) break;
-        length++;
-        if(input[0]!=27 || (length==2 && input[1]!='[')) break;
-        if(length>2 && input[length-1]>='@' && input[length-1]<='~') break;
-    }
-    input[length]=0;
-    return length;
-}
-
-static int store_clipboard(char *const args[],const char *text,size_t length) {
-    FILE *input=tmpfile();
-    if(!input) return 0;
-    if(fwrite(text,1,length,input)!=length || fflush(input) || fseek(input,0,SEEK_SET)) {
-        fclose(input);
-        return 0;
-    }
-    pid_t pid=fork();
-    if(pid==0) {
-        if(dup2(fileno(input),0)<0) _exit(127);
-        close(fileno(input));
-        int null=open("/dev/null",O_WRONLY);
-        if(null>=0) { dup2(null,1); dup2(null,2); close(null); }
-        execvp(args[0],args);
-        _exit(127);
-    }
-    fclose(input);
-    if(pid<0) return 0;
-    int status;
-    while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return 0;
-    return WIFEXITED(status) && WEXITSTATUS(status)==0;
-}
-
 static void copy_selection(TerminalView *view) {
     char text[65536];
     size_t length=view_selection_copy(view,text,sizeof text);
     if(!length) return;
-    char *wayland[]={"wl-copy",NULL};
-    char *x11[]={"xclip","-selection","clipboard","-in",NULL};
-    char *tmux[]={"tmux","load-buffer","-w","-",NULL};
-    if((getenv("WAYLAND_DISPLAY") && store_clipboard(wayland,text,length)) ||
-       (getenv("DISPLAY") && store_clipboard(x11,text,length)) ||
-       (getenv("TMUX") && store_clipboard(tmux,text,length))) return;
+    if(plat_clipboard_write(text,length)) return;
     static const char base64[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     char encoded[4*((sizeof text+2)/3)];
     size_t used=0;
@@ -1179,7 +1012,7 @@ static int handle_session_mouse(const char *input,char clicked_ip[16]) {
         view_scroll(tabs[active_tab]->view,button==64?3:-3);
     else if(button==2 && y>1) {
         view_scroll(tabs[active_tab]->view,-2000);
-        if(tabs[active_tab]->fd>=0) clipboard_paste(tabs[active_tab]->fd);
+        if(tabs[active_tab]->session) clipboard_paste(tabs[active_tab]->session);
     } else if(button==0 && y>1) {
         drag_view=view;
         press_x=x; press_y=y; moved=0;
@@ -1197,74 +1030,57 @@ static int handle_session_mouse(const char *input,char clicked_ip[16]) {
 }
 
 static void run_session(Profile p) {
-    struct termios original, raw;
-    struct winsize size={.ws_row=24,.ws_col=80};
-    if(tcgetattr(0,&original)<0) return;
-    ioctl(0,TIOCGWINSZ,&size);
-    size.ws_row=size.ws_row>2?size.ws_row-2:size.ws_row?1:22;
-    size.ws_col=size.ws_col>2?size.ws_col-2:size.ws_col?1:78;
-    if(*p.host) open_tab(p,size,&original);
-    resized=1;
-    raw=original;
-    cfmakeraw(&raw);
-    tcsetattr(0,TCSANOW,&raw);
-    void (*oldhandler)(int)=signal(SIGWINCH,on_resize);
-    if(tab_count) { session_keys(1); draw_tab(size); }
-    while(tab_count && !quitting) {
+    KtySize size=plat_terminal_size();
+    size.rows=size.rows>2?size.rows-2:size.rows?1:22;
+    size.cols=size.cols>2?size.cols-2:size.cols?1:78;
+    if(*p.host) open_tab(p,size);
+    plat_mark_resized();
+    plat_enter_session_mode();
+    if(tab_count) draw_tab(size);
+    while(tab_count && !plat_quitting()) {
         int redraw=0;
-        if(resized) {
-            struct winsize measured;
-            if(ioctl(0,TIOCGWINSZ,&measured)==0 && measured.ws_row>2 && measured.ws_col>2) {
-                size=measured;
-                size.ws_row-=2;
-                size.ws_col-=2;
+        if(plat_resized()) {
+            KtySize measured=plat_terminal_size();
+            if(measured.rows>2 && measured.cols>2) {
+                size.rows=measured.rows-2;
+                size.cols=measured.cols-2;
                 for(int i=0;i<tab_count;i++) {
-                    if(tabs[i]->fd>=0) ioctl(tabs[i]->fd,TIOCSWINSZ,&size);
-                    view_resize(tabs[i]->view,size.ws_row,size.ws_col);
+                    if(tabs[i]->session) plat_session_resize(tabs[i]->session,size.rows,size.cols);
+                    view_resize(tabs[i]->view,size.rows,size.cols);
                 }
             }
-            resized=0;
+            plat_clear_resized();
             redraw=1;
         }
-        fd_set ready;
-        FD_ZERO(&ready);
-        FD_SET(0,&ready);
-        int highest=0;
-        for(int i=0;i<tab_count;i++) {
-            if(tabs[i]->fd<0) continue;
-            FD_SET(tabs[i]->fd,&ready);
-            if(tabs[i]->fd>highest) highest=tabs[i]->fd;
-        }
-        struct timeval timeout={0,50000};
-        int result=select(highest+1,&ready,NULL,NULL,&timeout);
-        if(result<0) { if(errno==EINTR) continue; break; }
+        KtySession *sessions[TAB_LIMIT];
+        for(int i=0;i<tab_count;i++) sessions[i]=tabs[i]->session;
+        int stdin_ready=0;
+        int result=plat_session_wait(sessions,tab_count,50,&stdin_ready);
+        if(result<0) break;
         for(int i=tab_count-1;i>=0;i--) {
             SessionTab *tab=tabs[i];
-            if(tab->fd>=0 && FD_ISSET(tab->fd,&ready) && receive_tab(tab)) {
+            if(tab->session && plat_session_poll_ready(tab->session) && receive_tab(tab)) {
                 if(i==active_tab || !tab->unread) redraw=1;
                 if(i!=active_tab) tab->unread=1;
             }
             if(tab->finished_normally) { close_tab(i); redraw=1; }
-
         }
         if(!tab_count) break;
-        if(FD_ISSET(0,&ready)) {
+        if(stdin_ready) {
             if(redraw) draw_tab(size);
             redraw=0;
             char input[32];
-            size_t length=read_session_key(input,sizeof input);
+            size_t length=plat_read_session_key(input,sizeof input);
             if(!length) break;
             char clicked_ip[16]="";
             if(handle_session_mouse(input,clicked_ip)) {
                 if(*clicked_ip && tab_count<TAB_LIMIT) {
                     Profile next=blank();
                     copy(next.host,clicked_ip,sizeof next.host);
-                    session_keys(0);
-                    tcsetattr(0,TCSANOW,&original);
-                    open_tab(next,size,&original);
-                    if(quitting) break;
-                    tcsetattr(0,TCSANOW,&raw);
-                    session_keys(1);
+                    plat_leave_session_mode();
+                    open_tab(next,size);
+                    if(plat_quitting()) break;
+                    plat_enter_session_mode();
                 }
                 draw_tab(size);
                 continue;
@@ -1294,7 +1110,7 @@ static void run_session(Profile p) {
             if(control>='A' && control<='Z') key=control-'A'+1;
             else if(control>='a' && control<='z') key=control-'a'+1;
             int single=length==1 || key!=(unsigned char)input[0];
-            if(single && key==24) { quitting=1; break; }
+            if(single && key==24) { plat_request_quit(); break; }
             if(single && key==17) {
                 close_tab(active_tab);
                 if(tab_count) draw_tab(size);
@@ -1302,8 +1118,7 @@ static void run_session(Profile p) {
             }
             SessionTab *tab=tabs[active_tab];
             if(alt=='/' || (single && (key==cfg.menu_key || key==cfg.search_key || key==cfg.save_key))) {
-                session_keys(0);
-                tcsetattr(0,TCSANOW,&original);
+                plat_leave_session_mode();
                 popup_begin(tab->view,tab_header,tab_destination,tab_left[active_tab],tab_right[active_tab]);
                 ui_begin();
                 Profile next=blank();
@@ -1317,7 +1132,7 @@ static void run_session(Profile p) {
                     const char *actions[]={
                         tab_count==TAB_LIMIT?"  Nova aba (limite atingido)":"  Nova aba",
                         "  Trocar aba","  Fechar aba","  Fechar todas as abas"};
-                    int count=tab->fd<0?7:6;
+                    int count=!tab->session?7:6;
                     int choice=choose_expandable("Sessão ativa",items,count,1,actions,4);
                     if(choice>=count) choice=7+(choice-count);
                     switch(choice) {
@@ -1347,11 +1162,11 @@ static void run_session(Profile p) {
                     }
                 }
                 popup_end();
-                if(quitting || home) break;
+                if(plat_quitting() || home) break;
                 if(close_all) { close_all_connections(); break; }
-                if(reconnect && tab->fd<0) {
-                    if(start_tab_backend(tab,tab->profile,size,&original)) {
-                        view_set_fd(tab->view,tab->fd);
+                if(reconnect && !tab->session) {
+                    if(start_tab_backend(tab,tab->profile,size)) {
+                        view_set_session(tab->view,tab->session);
                         const char message[]="\r\nReconectando…\r\n";
                         view_feed(tab->view,message,sizeof message-1);
                     } else {
@@ -1360,27 +1175,35 @@ static void run_session(Profile p) {
                     }
                 }
                 if(close_current) close_tab(active_tab);
-                else if(connect) open_tab(next,size,&original);
-                session_keys(1);
-                tcsetattr(0,TCSANOW,&raw);
-                resized=1;
+                else if(connect) open_tab(next,size);
+                plat_enter_session_mode();
+                plat_mark_resized();
                 redraw=1;
             } else {
                 if(single) { input[0]=key; length=1; }
                 view_scroll(tab->view,-2000);
-                if(tab->fd>=0) send_to_session(tab->fd,input,length);
+                if(tab->session) plat_session_write(tab->session,input,length);
                 redraw=1;
             }
         }
         if(tab_count && redraw) draw_tab(size);
     }
-    session_keys(0);
-    tcsetattr(0,TCSANOW,&original);
-    signal(SIGWINCH,oldhandler);
+    plat_leave_session_mode();
 }
 int main(int argc,char **argv) {
-    setlocale(LC_ALL,""); copy(self,argv[0],sizeof self);
-    if(argc>1 && !strcmp(argv[1],"--backend")) return kitty_backend_main(argc-1,argv+1);
+#ifdef _WIN32
+    setlocale(LC_ALL,".UTF8");
+#else
+    setlocale(LC_ALL,"");
+#endif
+    copy(self,argv[0],sizeof self);
+    if(argc>1 && !strcmp(argv[1],"--backend")) {
+#ifdef _WIN32
+        return plat_run_backend(argc-1,argv+1,kitty_backend_main);
+#else
+        return kitty_backend_main(argc-1,argv+1);
+#endif
+    }
     if(argc>1 && !strcmp(argv[1],"--version")) { puts("KiTTY CLI native 0.1 — KiTTY/PuTTY 0.76 backend"); return 0; }
     if(argc>1 && !strcmp(argv[1],"--self-test")) {
         if(decode_keypad("\033[57401;129u")!='2' ||
@@ -1423,7 +1246,7 @@ int main(int argc,char **argv) {
              "Alt+1…9: selecionar aba | Alt+h/l: aba anterior/próxima | Alt+m: menu principal | Alt+/: buscar texto | Alt+n/p: próxima/anterior | Ctrl+Q: fechar aba | Ctrl+X: sair");
         return 0;
     }
-    if(!isatty(0)||!isatty(1)) { fputs("Execute kitty-cli em um terminal interativo.\n",stderr); return 1; }
+    if(!plat_is_interactive()) { fputs("Execute kitty-cli em um terminal interativo.\n",stderr); return 1; }
     initconfig();
     Profile initial=blank();
     if(argc==3 && !strcmp(argv[1],"--session")) {
@@ -1438,8 +1261,7 @@ int main(int argc,char **argv) {
             return 1;
         }
     } else if(argc==2) {
-        struct in_addr address;
-        if(inet_pton(AF_INET,argv[1],&address)!=1) {
+        if(!plat_parse_ipv4(argv[1],NULL)) {
             fputs("Informe um IPv4 válido ou consulte kty --help.\n",stderr);
             return 1;
         }
@@ -1449,14 +1271,10 @@ int main(int argc,char **argv) {
         return 1;
     }
     configure_tmux_shortcut();
-    struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_handler=stop; sigaction(SIGTERM,&sa,NULL); sigaction(SIGINT,&sa,NULL);
-    tcgetattr(0,&application_termios);
-    application_owner=getpid();
-    writebytes("\033[?1049h",8);
-    atexit(application_leave);
+    plat_init();
     popup_set_pump(pump_menu_sessions);
     if(*initial.host) run_session(initial);
-    while(!quitting) { ui_begin(); char query[80]; int a=main_menu(query,sizeof query); notice[0]=0; Profile p=blank(); int connect=0; if(a==0 && edit_profile(&p)) { const char *actions[]={"Conectar","Salvar e conectar","Salvar sem conectar","Cancelar"}; int action=choose("Nova sessão",actions,4); if(action==1 || action==2) save_profile(p); connect=action==0 || action==1; } if(a==HOME_CONNECT_IP) { struct in_addr address; if(inet_pton(AF_INET,query,&address)==1) { copy(p.host,query,sizeof p.host); connect=1; } else copy(notice,"Digite um IPv4 completo válido.",sizeof notice); } if(a==1) connect=saved(&p); if(a==2) settings();
+    while(!plat_quitting()) { ui_begin(); char query[80]; int a=main_menu(query,sizeof query); notice[0]=0; Profile p=blank(); int connect=0; if(a==0 && edit_profile(&p)) { const char *actions[]={"Conectar","Salvar e conectar","Salvar sem conectar","Cancelar"}; int action=choose("Nova sessão",actions,4); if(action==1 || action==2) save_profile(p); connect=action==0 || action==1; } if(a==HOME_CONNECT_IP) { if(plat_parse_ipv4(query,NULL)) { copy(p.host,query,sizeof p.host); connect=1; } else copy(notice,"Digite um IPv4 completo válido.",sizeof notice); } if(a==1) connect=saved(&p); if(a==2) settings();
         if(a==HOME_CLOSE_ALL && confirm_close_all("Fechar todas as conexões?"))
             close_all_connections();
         popup_end(); if(a<0||a==3) break; if(connect) run_session(p); else if(a==HOME_RESUME) run_session((Profile){0}); }

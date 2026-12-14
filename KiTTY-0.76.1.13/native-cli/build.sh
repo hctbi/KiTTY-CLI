@@ -22,8 +22,9 @@ fi
 make -j2 plink
 # Link the native UI and the existing Unix back end into one executable.
 cc -DHAVE_CONFIG_H -I. -Iunix -Icharset -Dmain=kitty_backend_main -c unix/uxplink.c -o kitty_backend.o
-cc -DHAVE_CONFIG_H -I. -Iunix -Icharset -c "$base/native-cli/main.c" -o kitty_ui.o -Wall -Wextra
+cc -DHAVE_CONFIG_H -I. -Iunix -Icharset -I"$base/native-cli" -c "$base/native-cli/main.c" -o kitty_ui.o -Wall -Wextra
 cc -I"$base/native-cli" -c "$base/native-cli/popup.c" -o kitty_popup.o -Wall -Wextra
+cc -I"$base/native-cli" -c "$base/native-cli/platform_unix.c" -o kitty_platform.o -Wall -Wextra
 cc -DHAVE_CONFIG_H -I. -Iunix -Icharset -c "$base/kitty_syntax.c" -o kitty_syntax.o
 # Ask the generated makefile for its exact backend object list.
 cat > kitty-link.mk <<'EOF'
@@ -32,4 +33,4 @@ kitty-object-list:
 	@echo $(filter-out unix/uxplink.o,$(plink_OBJECTS))
 EOF
 objects=$(make -s -f kitty-link.mk kitty-object-list)
-cc -o "$base/native-cli/kitty-cli" kitty_ui.o kitty_popup.o kitty_backend.o kitty_syntax.o $objects libversion.a -lncursesw -lvterm -lutil -lm
+cc -o "$base/native-cli/kitty-cli" kitty_ui.o kitty_popup.o kitty_platform.o kitty_backend.o kitty_syntax.o $objects libversion.a -lncursesw -lvterm -lutil -lm
