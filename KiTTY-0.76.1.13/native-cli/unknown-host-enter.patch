@@ -1,0 +1,32 @@
+--- a/unix/uxcons.c
++++ b/unix/uxcons.c
+@@ -128,8 +128,8 @@
+         prompt = hk_wrongmsg_interactive_prompt;
+     } else {                           /* key was absent */
+         common_fmt = hk_absentmsg_common_fmt;
+-        intro = hk_absentmsg_interactive_intro;
+-        prompt = hk_absentmsg_interactive_prompt;
++        intro = "Compare the fingerprint with a trusted source.\n";
++        prompt = "Trust host key? (y saves, Enter/n connects once, q cancels, i for details) ";
+     }
+ 
+     FingerprintType fptype_default =
+@@ -172,6 +172,18 @@
+ 
+     /* In case of misplaced reflexes from another program, also recognise 'q'
+      * as 'abandon connection rather than trust this key' */
++    if (ret == 1) {
++        if (line[0] == 'y' || line[0] == 'Y') {
++            store_host_key(host, port, keytype, keystr);
++        } else if (line[0] != '\r' && line[0] != '\n' &&
++                   line[0] != 'n' && line[0] != 'N') {
++            fputs(console_abandoned_msg, stderr);
++            postmsg(&cf);
++            return 0;
++        }
++        postmsg(&cf);
++        return 1;
++    }
+     if (line[0] != '\0' && line[0] != '\r' && line[0] != '\n' &&
+         line[0] != 'q' && line[0] != 'Q') {
+         if (line[0] == 'y' || line[0] == 'Y')

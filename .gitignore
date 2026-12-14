@@ -1,0 +1,6 @@
+*.o
+*.map
+*.exe
+__pycache__/
+*.pyc
+.obsidian/

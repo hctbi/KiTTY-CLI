@@ -1,0 +1,30 @@
+--- a/unix/uxcons.c
++++ b/unix/uxcons.c
+@@ -201,22 +201,22 @@
+         return 0;
+     }
+ 
+-    fputs(console_continue_prompt, stderr);
++    fputs("Continue with connection? (Y/n, Enter to accept) ", stderr);
+     fflush(stderr);
+ 
++    int answer_length;
+     {
+         struct termios oldmode, newmode;
+         tcgetattr(0, &oldmode);
+         newmode = oldmode;
+         newmode.c_lflag |= ECHO | ISIG | ICANON;
+         tcsetattr(0, TCSANOW, &newmode);
+-        line[0] = '\0';
+-        if (block_and_read(0, line, sizeof(line) - 1) <= 0)
+-            /* handled below */;
++        answer_length = block_and_read(0, line, sizeof(line) - 1);
+         tcsetattr(0, TCSANOW, &oldmode);
+     }
+ 
+-    if (line[0] == 'y' || line[0] == 'Y') {
++    if (answer_length > 0 &&
++        (line[0] == 'y' || line[0] == 'Y' || line[0] == '\n' || line[0] == '\r')) {
+         postmsg(&cf);
+         return 1;
+     } else {
