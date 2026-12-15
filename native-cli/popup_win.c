@@ -52,6 +52,25 @@ static void win_destroy(WINDOW *w) {
     free(w);
 }
 
+static void win_resize_inplace(WINDOW *w, int rows, int cols, int top, int left) {
+    if (!w) return;
+    if (rows < 1) rows = 1;
+    if (cols < 1) cols = 1;
+    UiCell *cells = (UiCell *)calloc((size_t)rows * (size_t)cols, sizeof(UiCell));
+    if (!cells) return;
+    for (int i = 0; i < rows * cols; i++) cells[i].ch = L' ';
+    free(w->cells);
+    w->cells = cells;
+    w->rows = rows;
+    w->cols = cols;
+    w->top = top;
+    w->left = left;
+    if (w->cur_y >= rows) w->cur_y = rows - 1;
+    if (w->cur_x >= cols) w->cur_x = cols - 1;
+    if (w->cur_y < 0) w->cur_y = 0;
+    if (w->cur_x < 0) w->cur_x = 0;
+}
+
 int getmaxy(const WINDOW *w) { return w ? w->rows : 0; }
 int getmaxx(const WINDOW *w) { return w ? w->cols : 0; }
 void kty_getyx(const WINDOW *w, int *y, int *x) {
@@ -592,17 +611,20 @@ static void emit_ui_attr(OutBuf *b, attr_t a) {
 
 int wrefresh(WINDOW *w) {
     if (!w) return ERR;
+    KtySize sz = plat_terminal_size();
     OutBuf b = {0};
     out_str(&b, "\033[?25l\033[?7l");
     if (g_active) render_background(&b);
     else out_str(&b, "\033[0m\033[2J");
 
     attr_t last_attr = (attr_t)-1;
-    for (int y = 0; y < w->rows; y++) {
+    for (int y = 0; y < w->rows && w->top + y < sz.rows; y++) {
+        if (w->top + y < 0) continue;
         char pos[32];
         int n = snprintf(pos, sizeof pos, "\033[%d;%dH", w->top + y + 1, w->left + 1);
         out_append(&b, pos, n);
-        for (int x = 0; x < w->cols; x++) {
+        for (int x = 0; x < w->cols && w->left + x < sz.cols; x++) {
+            if (w->left + x < 0) continue;
             UiCell c = w->cells[y * w->cols + x];
             if (c.attr != last_attr) {
                 emit_ui_attr(&b, c.attr);
@@ -613,9 +635,14 @@ int wrefresh(WINDOW *w) {
     }
     out_str(&b, "\033[0m\033[?7h");
     if (g_cursor_visible) {
+        int cy = w->top + w->cur_y + 1;
+        int cx = w->left + w->cur_x + 1;
+        if (cy < 1) cy = 1;
+        if (cy > sz.rows) cy = sz.rows;
+        if (cx < 1) cx = 1;
+        if (cx > sz.cols) cx = sz.cols;
         char cur[48];
-        int n = snprintf(cur, sizeof cur, "\033[%d;%dH\033[?25h",
-                         w->top + w->cur_y + 1, w->left + w->cur_x + 1);
+        int n = snprintf(cur, sizeof cur, "\033[%d;%dH\033[?25h", cy, cx);
         out_append(&b, cur, n);
     }
     plat_write_stdout(b.data, b.len);
@@ -625,12 +652,12 @@ int wrefresh(WINDOW *w) {
 
 void popup_initialize(void) {
     KtySize sz = plat_terminal_size();
-    if (g_screen && (g_screen->rows != sz.rows || g_screen->cols != sz.cols)) {
-        if (g_window == g_screen) g_window = NULL;
-        win_destroy(g_screen);
-        g_screen = NULL;
+    if (!g_screen) {
+        g_screen = win_create(sz.rows, sz.cols, 0, 0);
+    } else if (g_screen->rows != sz.rows || g_screen->cols != sz.cols) {
+        /* Resize in place so callers holding `ui == g_screen` never get a dangling pointer. */
+        win_resize_inplace(g_screen, sz.rows, sz.cols, 0, 0);
     }
-    if (!g_screen) g_screen = win_create(sz.rows, sz.cols, 0, 0);
 }
 
 void popup_begin(TerminalView *v, const char *header, const char *destination, int left, int right) {
@@ -714,16 +741,26 @@ static int read_menu_key_once(int timeout_ms) {
 }
 
 int popup_getch(void) {
-    if (g_window) wrefresh(g_window);
     if (!g_active) {
         if (g_pump_sessions) g_pump_sessions();
-        if (plat_resized()) {
+        KtySize cur = plat_terminal_size();
+        if (plat_resized() || (g_screen && (cur.rows != g_screen->rows || cur.cols != g_screen->cols))) {
+            plat_clear_resized();
+            popup_initialize();
+            g_window = g_screen;
+            return ERR;
+        }
+        if (g_window) wrefresh(g_window);
+        int key = read_menu_key_once(50);
+        cur = plat_terminal_size();
+        if (plat_resized() || (g_screen && (cur.rows != g_screen->rows || cur.cols != g_screen->cols))) {
             plat_clear_resized();
             popup_initialize();
             g_window = g_screen;
         }
-        return read_menu_key_once(50);
+        return key;
     }
+    if (g_window) wrefresh(g_window);
     if (g_cancelled) return 27;
     KtySize cur = plat_terminal_size();
     if (cur.rows != g_popup_rows || cur.cols != g_popup_cols || plat_resized()) {
@@ -738,7 +775,18 @@ int popup_getch(void) {
     if (g_pump_sessions && g_pump_sessions()) {
         if (g_window) wrefresh(g_window);
     }
-    return read_menu_key_once(50);
+    int key = read_menu_key_once(50);
+    cur = plat_terminal_size();
+    if (cur.rows != g_popup_rows || cur.cols != g_popup_cols || plat_resized()) {
+        plat_clear_resized();
+        int vr = cur.rows > 2 ? cur.rows - 2 : 1;
+        int vc = cur.cols > 2 ? cur.cols - 2 : 1;
+        view_resize(g_active, vr, vc);
+        if (g_active->session) plat_session_resize(g_active->session, vr, vc);
+        g_cancelled = 1;
+        return 27;
+    }
+    return key;
 }
 
 void popup_end(void) {

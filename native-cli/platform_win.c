@@ -57,6 +57,7 @@ static UINT g_orig_out_cp;
 static int g_initialized;
 static volatile LONG g_quitting;
 static volatile LONG g_resized;
+static int g_last_rows, g_last_cols;
 static DWORD g_prev_mouse_buttons;
 
 /* Queued translated session key/mouse sequence */
@@ -135,8 +136,19 @@ void plat_request_quit(void) {
     InterlockedExchange(&g_quitting, 1);
     if (g_session_event) SetEvent(g_session_event);
 }
-int plat_resized(void) { return InterlockedCompareExchange(&g_resized, 0, 0) != 0; }
-void plat_clear_resized(void) { InterlockedExchange(&g_resized, 0); }
+int plat_resized(void) {
+    KtySize sz = plat_terminal_size();
+    if (g_last_rows && (sz.rows != g_last_rows || sz.cols != g_last_cols)) {
+        InterlockedExchange(&g_resized, 1);
+    }
+    return InterlockedCompareExchange(&g_resized, 0, 0) != 0;
+}
+void plat_clear_resized(void) {
+    KtySize sz = plat_terminal_size();
+    g_last_rows = sz.rows;
+    g_last_cols = sz.cols;
+    InterlockedExchange(&g_resized, 0);
+}
 void plat_mark_resized(void) {
     InterlockedExchange(&g_resized, 1);
     if (g_session_event) SetEvent(g_session_event);

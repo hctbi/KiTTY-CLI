@@ -1049,6 +1049,9 @@ static void run_session(Profile p) {
                     view_resize(tabs[i]->view,size.rows,size.cols);
                 }
             }
+#ifdef _WIN32
+            writebytes("\033[0m\033[2J",8);
+#endif
             plat_clear_resized();
             redraw=1;
         }
