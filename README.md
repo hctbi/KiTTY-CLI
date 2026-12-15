@@ -1,8 +1,10 @@
 # KiTTY CLI (`kty`)
 
-Fork do KiTTY feito para rodar em linha de comando (CLI nativa em C), com abas SSH, sessões salvas, perfis de credenciais, busca rápida por IPv4, busca no histórico, realce de sintaxe e suporte a mouse.
+Fork do PuTTY 0.76 inspirado no KiTTY. Feito para rodar em linha de comando (CLI nativa em C), com abas SSH, sessões salvas, perfis de credenciais, busca rápida por IPv4, busca no histórico, realce de sintaxe e suporte a mouse.
 
-Funciona nativamente no **Linux / WSL** (`kty`) e no **Windows 10 (1809+) / Windows 11** sobre **CMD**, **PowerShell** e **Windows Terminal** (`kty.exe`).
+Funciona nativamente no **Linux** e no **Windows 10 (1809+) / Windows 11** sobre **CMD**, **PowerShell** e **Windows Terminal** (`kty.exe`).
+
+A versão Windows do projeto ainda não foi muito testada, em casos de ocorrências de bugs favor reportarem. 
 
 ## Como compilar no Windows (CMD e PowerShell)
 
@@ -38,12 +40,6 @@ powershell -ExecutionPolicy Bypass -File native-cli/build-win.ps1
 - `python3` (apenas para os testes automatizados)
 - O arquivo `putty-0.76.tar.gz` na raiz do projeto (um nível acima de `KiTTY-0.76.1.13/`)
 
-No Arch Linux / Arch no WSL:
-
-```sh
-sudo pacman -S base-devel ncurses libvterm python
-```
-
 ### Compilação, verificação e execução
 A partir da pasta `KiTTY-0.76.1.13`:
 
@@ -57,7 +53,7 @@ sh native-cli/build.sh
 Opcionalmente, crie um link simbólico no seu `PATH`:
 
 ```sh
-ln -sf "$(pwd)/native-cli/kitty-cli" ~/.local/bin/kty
+ln -sf "$(pwd)/native-cli/kitty-cli" ~/.local/bin/kty :ou o nome do atalho de sua preferencia
 ```
 
 Para rodar a suíte de testes no Linux/WSL:
@@ -84,7 +80,4 @@ No Windows, substitua `kty` por `kty.exe` (ou `.\native-cli\kty.exe`).
 
 ## Documentação
 
-- [mods.md](mods.md): recursos atuais, atalhos e comportamento voltado ao usuário.
-- [projeto.md](projeto.md): arquitetura, mapa de arquivos/funções, persistência e guia de manutenção.
 - [KiTTY-0.76.1.13/native-cli/README.md](KiTTY-0.76.1.13/native-cli/README.md): detalhes operacionais da CLI nativa.
-- [todo.md](todo.md): histórico de pedidos e validações.
