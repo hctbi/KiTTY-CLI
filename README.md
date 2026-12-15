@@ -76,7 +76,7 @@ kty --help
 kty --version
 ```
 
-No Windows, substitua `kty` por `kty.exe` (ou `.\native-cli\kty.exe`).
+No Windows, substitua `kty` por `kty.exe` (ou `.\native-cli\kty.exe`). Ou então adicione a ferramenta no seu path do Windows com o nome de sua escolha.
 
 ## Documentação
 
