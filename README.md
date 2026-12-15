@@ -6,6 +6,8 @@ Funciona nativamente no **Linux** e no **Windows 10 (1809+) / Windows 11** sobre
 
 A versão Windows do projeto ainda não foi muito testada, em casos de ocorrências de bugs favor reportarem. 
 
+## [Comandos](docs/shortcuts.md)
+
 ## Como compilar no Windows (CMD e PowerShell)
 
 ### Pré-requisitos
