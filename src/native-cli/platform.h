@@ -32,6 +32,8 @@ void plat_leave_shortcut_mode(void);
 /* Config & utilities */
 int plat_config_path(char *path, size_t size);
 int plat_save_atomic(const char *path, const void *data, size_t len);
+size_t plat_config_load(const char *path, void *buf, size_t cap, int *was_legacy_plain);
+int plat_config_save(const char *path, const void *data, size_t len);
 int plat_parse_ipv4(const char *ip, unsigned char out[4]);
 const char *plat_strcasestr(const char *haystack, const char *needle);
 int plat_wcswidth(const wchar_t *s, size_t n);

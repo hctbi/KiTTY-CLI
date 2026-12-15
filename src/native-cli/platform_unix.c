@@ -151,6 +151,19 @@ int plat_save_atomic(const char *path, const void *data, size_t len) {
     return 1;
 }
 
+size_t plat_config_load(const char *path, void *buf, size_t cap, int *was_legacy_plain) {
+    if (was_legacy_plain) *was_legacy_plain = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+int plat_config_save(const char *path, const void *data, size_t len) {
+    return plat_save_atomic(path, data, len);
+}
+
 int plat_parse_ipv4(const char *ip, unsigned char out[4]) {
     struct in_addr address;
     if (inet_pton(AF_INET, ip, &address) != 1) return 0;

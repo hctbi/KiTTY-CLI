@@ -6,6 +6,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wincrypt.h>
 #include <direct.h>
 #include <io.h>
 #include <stdio.h>
@@ -218,6 +219,72 @@ int plat_save_atomic(const char *path, const void *data, size_t len) {
         return 0;
     }
     return 1;
+}
+
+static const char dpapi_magic[8] = "KTYDPAPI";
+static const char dpapi_entropy[] = "KiTTY-CLI-native-dat-v1";
+
+size_t plat_config_load(const char *path, void *buf, size_t cap, int *was_legacy_plain) {
+    if (was_legacy_plain) *was_legacy_plain = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long fsize = ftell(f);
+    if (fsize <= 0 || fsize > 4 * 1024 * 1024) { fclose(f); return 0; }
+    rewind(f);
+    unsigned char *raw = (unsigned char *)malloc((size_t)fsize);
+    if (!raw) { fclose(f); return 0; }
+    size_t read_n = fread(raw, 1, (size_t)fsize, f);
+    fclose(f);
+    if (read_n != (size_t)fsize) {
+        SecureZeroMemory(raw, (size_t)fsize);
+        free(raw);
+        return 0;
+    }
+    if (read_n > sizeof dpapi_magic && memcmp(raw, dpapi_magic, sizeof dpapi_magic) == 0) {
+        DATA_BLOB in_blob = { (DWORD)(read_n - sizeof dpapi_magic), raw + sizeof dpapi_magic };
+        DATA_BLOB ent_blob = { (DWORD)(sizeof dpapi_entropy - 1), (BYTE *)dpapi_entropy };
+        DATA_BLOB out_blob = { 0, NULL };
+        size_t out_len = 0;
+        if (CryptUnprotectData(&in_blob, NULL, &ent_blob, NULL, NULL,
+                               CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+            out_len = out_blob.cbData <= cap ? (size_t)out_blob.cbData : cap;
+            memcpy(buf, out_blob.pbData, out_len);
+            SecureZeroMemory(out_blob.pbData, out_blob.cbData);
+            LocalFree(out_blob.pbData);
+        }
+        SecureZeroMemory(raw, read_n);
+        free(raw);
+        return out_len;
+    }
+    /* Legacy unencrypted native.dat: load transparently and flag for re-encryption. */
+    size_t copy_n = read_n <= cap ? read_n : cap;
+    memcpy(buf, raw, copy_n);
+    SecureZeroMemory(raw, read_n);
+    free(raw);
+    if (was_legacy_plain) *was_legacy_plain = 1;
+    return copy_n;
+}
+
+int plat_config_save(const char *path, const void *data, size_t len) {
+    DATA_BLOB in_blob = { (DWORD)len, (BYTE *)data };
+    DATA_BLOB ent_blob = { (DWORD)(sizeof dpapi_entropy - 1), (BYTE *)dpapi_entropy };
+    DATA_BLOB out_blob = { 0, NULL };
+    if (!CryptProtectData(&in_blob, L"KiTTY CLI Config", &ent_blob, NULL, NULL,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out_blob))
+        return 0;
+    size_t total = sizeof dpapi_magic + (size_t)out_blob.cbData;
+    unsigned char *wrapped = (unsigned char *)malloc(total);
+    if (!wrapped) {
+        LocalFree(out_blob.pbData);
+        return 0;
+    }
+    memcpy(wrapped, dpapi_magic, sizeof dpapi_magic);
+    memcpy(wrapped + sizeof dpapi_magic, out_blob.pbData, out_blob.cbData);
+    LocalFree(out_blob.pbData);
+    int ok = plat_save_atomic(path, wrapped, total);
+    free(wrapped);
+    return ok;
 }
 
 int plat_parse_ipv4(const char *ip, unsigned char out[4]) {

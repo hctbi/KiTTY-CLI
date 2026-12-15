@@ -71,14 +71,13 @@ static void configure_tmux_shortcut(void) {
     plat_configure_tmux(cfg.menu_key,notice,sizeof notice);
 }
 static void initconfig(void) {
-    int legacy_shortcuts=0;
+    int legacy_shortcuts=0, legacy_plain=0;
     memset(&cfg,0,sizeof cfg); memcpy(cfg.magic,"KITCLI3",8); cfg.search_key=6; cfg.menu_key=10; cfg.save_key=19; cfg.colour=1;
     copy(cfg.ip_patterns,default_ip_patterns,sizeof cfg.ip_patterns);
     plat_config_path(configfile,sizeof configfile);
-    FILE *f=fopen(configfile,"rb");
-    if(f) {
-        Config loaded={0};
-        size_t bytes=fread(&loaded,1,sizeof loaded,f);
+    Config loaded={0};
+    size_t bytes=plat_config_load(configfile,&loaded,sizeof loaded,&legacy_plain);
+    if(bytes>0) {
         if((bytes==sizeof loaded || bytes==offsetof(Config,saved_meta) || bytes==offsetof(Config,ip_patterns) || bytes==offsetof(Config,credential_count) || bytes==offsetof(Config,syntax_disabled)) && (!memcmp(loaded.magic,"KITCLI2",8) || !memcmp(loaded.magic,"KITCLI3",8)) &&
            loaded.count>=0 && loaded.count<=LIMIT && loaded.recent_count>=0 && loaded.recent_count<=20 &&
            loaded.menu_key>0 && loaded.menu_key<32 && loaded.save_key>0 && loaded.save_key<32 &&
@@ -102,7 +101,7 @@ static void initconfig(void) {
                 for(int i=0;i<cfg.count;i++) memcpy(&cfg.profiles[i],&old.profiles[i],sizeof(ProfileV1));
             }
         }
-        fclose(f);
+        smemclr(&loaded,sizeof loaded);
     }
     /* Migrate the previous default while preserving custom shortcuts. */
     if(legacy_shortcuts && cfg.menu_key==29) {
@@ -125,9 +124,10 @@ static void initconfig(void) {
         Profile *p=i<cfg.count?&cfg.profiles[i]:&cfg.recent[i-cfg.count];
         p->name[79]=p->host[255]=p->user[79]=p->port[7]=p->key[511]=p->password[255]=0;
     }
+    if(legacy_plain) plat_config_save(configfile,&cfg,sizeof cfg);
 }
 static void persist(void) {
-    if(!plat_save_atomic(configfile,&cfg,sizeof cfg))
+    if(!plat_config_save(configfile,&cfg,sizeof cfg))
         copy(notice,"Falha ao salvar configurações.",sizeof notice);
 }
 static int menu_keypress(void) {
