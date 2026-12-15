@@ -8,6 +8,7 @@ A versão Windows do projeto ainda não foi muito testada, em casos de ocorrênc
 
 ## [Comandos](docs/shortcuts.md)
 
+
 ## Como compilar no Windows (CMD e PowerShell)
 
 ### Pré-requisitos
