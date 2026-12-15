@@ -5,6 +5,9 @@ Fork do PuTTY 0.76 inspirado no KiTTY. Feito para rodar em linha de comando (CLI
 Funciona nativamente no **Linux** e no **Windows 10 (1809+) / Windows 11** sobre **CMD**, **PowerShell** e **Windows Terminal** (`kty.exe`).
 
 A versão Windows do projeto ainda não foi muito testada, em casos de ocorrências de bugs favor reportarem. 
+ 
+# [Atalhos e comandos](docs/shortcuts.md)
+
 
 ## Como compilar no Windows (CMD e PowerShell)
 
