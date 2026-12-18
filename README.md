@@ -5,6 +5,10 @@ Fork do PuTTY 0.76 inspirado no KiTTY. Feito para rodar em linha de comando (CLI
 Funciona nativamente no **Linux** e no **Windows 10 (1809+) / Windows 11** sobre **CMD**, **PowerShell** e **Windows Terminal** (`kty.exe`).
 
 A versão Windows do projeto ainda não foi muito testada, em casos de ocorrências de bugs favor reportarem. 
+
+# Video demo
+
+https://github.com/user-attachments/assets/9c27d645-506e-4199-844a-ad73d3bba559
  
 # [Atalhos e comandos](docs/shortcuts.md)
 
@@ -79,7 +83,8 @@ kty --version
 
 No Windows, substitua `kty` por `kty.exe` (ou `.\src\native-cli\kty.exe`). Ou então adicione a ferramenta no seu PATH do Windows com o nome de sua escolha.
 
-## Documentação
-
+## Documentação e Contribuição
+- [Codex](https://learn.chatgpt.com/pt-BR/docs/codex/cli) by OpenAI: Agent utilizado como código assistido para o desenvolvimento do projeto.
+- [Antigravity](https://antigravity.google/) by Google: Agent utilizado no port da ferramenta de Linux para Windows.
 - [docs/shortcuts.md](docs/shortcuts.md): guia de atalhos, mouse e personalização de teclas.
 - [src/native-cli/README.md](src/native-cli/README.md): detalhes operacionais da CLI nativa.
