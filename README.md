@@ -85,6 +85,6 @@ No Windows, substitua `kty` por `kty.exe` (ou `.\src\native-cli\kty.exe`). Ou en
 
 ## Documentação e Contribuição
 - [Codex](https://learn.chatgpt.com/pt-BR/docs/codex/cli) by OpenAI: Agent utilizado como código assistido para o desenvolvimento do projeto.
-- [Antigravity](https://antigravity.google/) by Google: Agent utilizado no port da ferramenta de Linux para Windows.
+- [Antigravity](https://antigravity.google/) by Google: Agent utilizado no port da ferramenta de Linux para Windows e na criação do vídeo de demonstração.
 - [docs/shortcuts.md](docs/shortcuts.md): guia de atalhos, mouse e personalização de teclas.
 - [src/native-cli/README.md](src/native-cli/README.md): detalhes operacionais da CLI nativa.
